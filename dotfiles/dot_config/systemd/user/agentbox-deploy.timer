@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Agentbox configuration pushes every two minutes
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

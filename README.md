@@ -183,3 +183,36 @@ than a second session.
 `~/.config/environment.d/50-agentbox.conf` sets `DISPLAY=:0` and
 `XAUTHORITY` for all user services, so the gateway and WebUI can use computer
 use even when they start before the desktop session.
+
+
+## Android live voice
+
+The existing serve backend provides Android live voice at
+`https://hermes-gateway.x-truder.net` (use the root origin, **not** `/gw`).
+The authenticated endpoints are `/api/audio/voice-live/status`,
+`/api/audio/voice-live/session`, and `/api/ws`.
+
+VM-local secrets, never committed:
+
+- `~/.config/hermes/voice.env` (0600): `VOICE_TOOLS_OPENAI_KEY` and
+  `HERMES_DASHBOARD_SESSION_TOKEN=file:/home/agent/.config/hermes/voice-session-token`.
+- `~/.config/hermes/voice-session-token` (0600): independent Android deployment
+  token. The OpenAI key stays on the server and is not given to the phone.
+
+Provision these before starting `hermes-serve.service`. The voice hook merges
+`voice.voice_chat_mode=gpt-live` through Hermes' config command and restarts only
+the serve service. Existing text-provider settings, profiles, gateway bots and
+WebUI state are preserved. After a private key change, restart
+`hermes-serve.service`; never put credentials in the chezmoi source.
+
+`agentbox-deploy.timer` checks the existing public chezmoi checkout's tracked
+branch every two minutes. It fast-forwards and applies only the Hermes voice
+unit and its deployment helper/units, so unrelated existing desktop differences
+are not overwritten. Voice changes restart only `hermes-serve.service`; other
+configuration changes still use the normal `chezmoi update` workflow. Dirty
+source checkouts and failed fast-forwards stop deployment rather than reset
+operator changes. Application upgrades remain owned by their existing updater.
+
+Inspect with `systemctl --user status agentbox-deploy.timer` and
+`journalctl --user -u agentbox-deploy.service`. Trigger a check with
+`systemctl --user start agentbox-deploy.service`.

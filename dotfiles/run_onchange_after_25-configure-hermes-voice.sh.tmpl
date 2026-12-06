@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Serve unit: {{ include (joinPath .chezmoi.sourceDir "dot_config/systemd/user/hermes-serve.service") | sha256sum }}
+if [[ ! -s "$HOME/.config/hermes/voice.env" ]]; then
+    echo "Hermes voice secrets are not provisioned; skipping voice configuration."
+    exit 0
+fi
+"$HOME/.local/bin/hermes" config set voice.voice_chat_mode gpt-live
+systemctl --user daemon-reload
+systemctl --user restart hermes-serve.service

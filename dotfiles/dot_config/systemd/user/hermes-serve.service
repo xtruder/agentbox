@@ -2,10 +2,12 @@
 Description=Hermes Agent Serve Backend (remote gateway / dashboard API)
 After=network-online.target
 ConditionPathExists=%h/.local/bin/hermes
+ConditionPathExists=%h/.config/hermes/voice.env
 
 [Service]
 ExecStart=%h/.local/bin/hermes serve --host 127.0.0.1 --port 9119
 Environment=HERMES_HOME=%h/.hermes
+EnvironmentFile=%h/.config/hermes/voice.env
 Restart=on-failure
 RestartSec=5
 

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Deploy only Hermes voice and this updater; do not overwrite unrelated desktop drift.
+set -euo pipefail
+umask 077
+export PATH="$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin"
+export GIT_TERMINAL_PROMPT=0
+state="$HOME/.local/state/agentbox-deploy"
+install -d -m 0700 "$state"
+exec 9>"$state/lock"
+flock -n 9 || exit 0
+src=$(chezmoi source-path)
+if [[ -n $(git -C "$src" status --porcelain) ]]; then
+    echo "Deployment refused: chezmoi source has local changes." >&2
+    exit 1
+fi
+git -C "$src" pull --ff-only
+revision=$(git -C "$src" rev-parse HEAD)
+if [[ -f "$state/applied" && $(cat "$state/applied") == "$revision" ]]; then
+    exit 0
+fi
+chezmoi apply --exclude=scripts,always \
+    "$HOME/.config/systemd/user/hermes-serve.service" \
+    "$HOME/.local/bin/agentbox-deploy" \
+    "$HOME/.config/systemd/user/agentbox-deploy.service" \
+    "$HOME/.config/systemd/user/agentbox-deploy.timer"
+signature=$(sha256sum "$src/dot_config/systemd/user/hermes-serve.service" \
+    "$src/run_onchange_after_25-configure-hermes-voice.sh.tmpl" | sha256sum | cut -d ' ' -f 1)
+if [[ ! -f "$state/voice-applied" || $(cat "$state/voice-applied") != "$signature" ]]; then
+    bash "$src/run_onchange_after_25-configure-hermes-voice.sh.tmpl"
+    printf '%s\n' "$signature" > "$state/voice-applied"
+fi
+systemctl --user daemon-reload
+printf '%s\n' "$revision" > "$state/applied"
