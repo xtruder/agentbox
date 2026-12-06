@@ -194,16 +194,17 @@ The authenticated endpoints are `/api/audio/voice-live/status`,
 
 VM-local secrets, never committed:
 
-- `~/.config/hermes/voice.env` (0600): `VOICE_TOOLS_OPENAI_KEY` and
-  `HERMES_DASHBOARD_SESSION_TOKEN=file:/home/agent/.config/hermes/voice-session-token`.
-- `~/.config/hermes/voice-session-token` (0600): independent Android deployment
-  token. The OpenAI key stays on the server and is not given to the phone.
+- The existing `~/.hermes/.env` remains the shared Hermes/WebUI environment.
+  `VOICE_TOOLS_OPENAI_KEY` supplies voice only; other provider settings are preserved.
+- `~/workspace/hermes-api-key.txt` is the existing gateway API key, also accepted
+  by voice REST and `/api/ws`. The environment references this file through
+  `HERMES_DASHBOARD_SESSION_TOKEN`; no separate voice token is needed.
+- Both files are mode 0600. The OpenAI key stays on the server, not on the phone.
 
-Provision these before starting `hermes-serve.service`. The voice hook merges
-`voice.voice_chat_mode=gpt-live` through Hermes' config command and restarts only
-the serve service. Existing text-provider settings, profiles, gateway bots and
-WebUI state are preserved. After a private key change, restart
-`hermes-serve.service`; never put credentials in the chezmoi source.
+The voice hook merges `voice.voice_chat_mode=gpt-live` through Hermes' config
+command and restarts only the serve service. Existing text-provider settings,
+profiles, gateway bots and WebUI state are preserved. Restart the serve service
+after an environment/key change.
 
 `agentbox-deploy.timer` checks the existing public chezmoi checkout's tracked
 branch every two minutes. It fast-forwards and applies only the Hermes voice
