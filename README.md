@@ -89,7 +89,8 @@ connection for the transfer so it still works with Tailscale stopped.
    to `~/.config/nextcloud-sync/unsynced-folders`, and copy the old client's
    `sync-exclude.lst` into that directory. With the app password restored,
    start `nextcloud-sync.service` and check its first run before relying on the
-   timer. The service requires both selection files before it can sync.
+   timer. The service compares the journal's exclusions to the saved list
+   before each sync.
 5. Verify certificate SSH, the Hermes and graph HTTPS routes, and Agent Screen
    before retiring the VM. For rollback, stop the container before restarting
    the VM so both never run with the same tailnet identity.

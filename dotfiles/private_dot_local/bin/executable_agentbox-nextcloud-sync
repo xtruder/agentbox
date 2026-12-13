@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+server=$1
+workspace=$HOME/Nextcloud
+config=$HOME/.config/nextcloud-sync
+
+# nextcloudcmd derives the journal name from the username, server URL and
+# remote folder. Reuse its saved selection: the CLI's --unsyncedfolders
+# attempts to open a second connection to the same locked journal.
+journal_hash=$(printf '%s@%s:/' "${NC_USER:?Missing Nextcloud username}" "$server" | md5sum)
+journal=$workspace/.sync_${journal_hash:0:12}.db
+if ! sqlite3 -readonly "$journal" 'SELECT path FROM selectivesync WHERE type = 1 ORDER BY path' |
+  cmp -s - "$config/unsynced-folders"; then
+  echo 'Nextcloud journal does not match the saved selective-sync rules; sync skipped.' >&2
+  exit 1
+fi
+
+exec /usr/bin/nextcloudcmd --non-interactive --silent \
+  --exclude "$config/sync-exclude.lst" "$workspace" "$server"

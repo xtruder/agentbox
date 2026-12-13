@@ -8,8 +8,6 @@ ConditionPathExists=%h/.config/nextcloud-sync/sync-exclude.lst
 [Service]
 Type=oneshot
 EnvironmentFile=%h/.config/nextcloud-sync/nextcloud.env
-ExecStart=/usr/bin/nextcloudcmd --non-interactive --silent \
-  --unsyncedfolders %h/.config/nextcloud-sync/unsynced-folders \
-  --exclude %h/.config/nextcloud-sync/sync-exclude.lst \
-  %h/Nextcloud https://nextcloud.{{ .base_domain }}
+ExecStart=%h/.local/bin/agentbox-nextcloud-sync https://nextcloud.{{ .base_domain }}
+TimeoutStartSec=30min
 UMask=0077
