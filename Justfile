@@ -10,53 +10,40 @@ incus := env_var_or_default("INCUS", "incus")
 default:
     @just --list
 
-# Create and boot the VM; cloud-init provisions it and reboots once.
+# Create and boot the container; cloud-init provisions it in place.
 create:
     #!/usr/bin/env bash
     set -euo pipefail
     if {{ incus }} info "{{ instance }}" >/dev/null 2>&1; then
-      printf '%s already exists; run `just delete` first.\n' "{{ instance }}" >&2
+      printf '%s already exists; choose a different AGENTBOX_INSTANCE.\n' "{{ instance }}" >&2
       exit 1
     fi
     {{ incus }} init "{{ image }}" "{{ instance }}" \
-      --vm \
       -c limits.cpu="{{ cpus }}" \
       -c limits.memory="{{ memory }}" \
+      -c security.privileged=false \
+      -c security.nesting=true \
       -c boot.autostart=true \
       -c cloud-init.user-data="$(cat cloud-init/user-data.yaml)" \
       -s "{{ pool }}" \
       -d root,size="{{ disk_size }}"
+    {{ incus }} config device add "{{ instance }}" tun unix-char path=/dev/net/tun
     {{ incus }} start "{{ instance }}"
-    # Incus 7.5.1's agent reboots for cloud-init before reporting that it
-    # applied the image templates, so the host re-applies them on every boot
-    # and the VM loops. The first boot already has the rendered templates.
-    # Fixed upstream by lxc/incus@4e799f7287.
-    {{ incus }} config unset "{{ instance }}" volatile.apply_template
 
-# Wait for cloud-init, its reboot, and the autologin X11 session.
+# Wait for cloud-init and report provisioning errors.
 wait:
     #!/usr/bin/env bash
     set -euo pipefail
     deadline=$((SECONDS + {{ timeout }}))
-    while :; do
-      rc=0
-      {{ incus }} exec "{{ instance }}" -- cloud-init status --wait >/dev/null 2>&1 || rc=$?
-      # 0: done, 2: done with recoverable errors, 1: failed. Anything else
-      # means the agent is not reachable yet.
-      case $rc in
-        0|2) break ;;
-        1) echo 'cloud-init failed; see /var/log/cloud-init-output.log' >&2; exit 1 ;;
-      esac
-      ((SECONDS < deadline)) || { echo 'cloud-init did not finish' >&2; exit 1; }
-      sleep 10
-    done
-    # cloud-init reports done just before its power_state reboot.
-    sleep 30
+    # Wait for the datasource to be discovered before asking cloud-init for
+    # its result; immediately after start it can still report "not run".
     until {{ incus }} exec "{{ instance }}" -- sh -c \
-      'loginctl list-sessions --no-legend | grep -q " agent seat0 "' >/dev/null 2>&1; do
-      ((SECONDS < deadline)) || { echo 'agent session did not start' >&2; exit 1; }
-      sleep 5
+      'test -f /run/cloud-init/instance-data.json' >/dev/null 2>&1; do
+      ((SECONDS < deadline)) || { echo 'cloud-init did not initialize' >&2; exit 1; }
+      sleep 2
     done
+    timeout "$((deadline - SECONDS + 1))" {{ incus }} exec "{{ instance }}" -- \
+      cloud-init status --wait --long
 
 # Join the tailnet; pass the key with TS_AUTHKEY.
 tailscale-up:
@@ -72,27 +59,30 @@ status:
     {{ incus }} exec "{{ instance }}" -- sh -c '\
       cloud-init status --long; \
       id agent; \
-      loginctl list-sessions --no-legend; \
-      systemctl is-active lightdm xrdp tailscaled ssh; \
+      systemctl is-active tailscaled ssh.socket; \
       systemctl --failed --no-pager; \
       runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user --no-pager --failed; \
-      runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user --no-pager --no-legend list-units "hermes-*" traefik.service openchamber.service x11vnc.service hermes-browser.service personal-graph.service'
+      runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user --no-pager --no-legend list-units "hermes-*" traefik.service openchamber.service personal-graph.service'
 
 # Open a shell as agent.
 shell:
     {{ incus }} exec "{{ instance }}" --user 1000 --group 1000 --cwd /home/agent \
       --env HOME=/home/agent --env XDG_RUNTIME_DIR=/run/user/1000 -- bash -l
 
-# Show the VM's VGA console.
+# Attach to the container console.
 console:
-    {{ incus }} console "{{ instance }}" --type vga
+    {{ incus }} console "{{ instance }}"
 
-# Delete the VM if it exists.
+# Delete the container if it exists.
 delete:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! {{ incus }} info "{{ instance }}" >/dev/null 2>&1; then
+    if ! info=$({{ incus }} info "{{ instance }}" 2>/dev/null); then
       exit
+    fi
+    if ! grep -qx 'Type: container' <<<"$info"; then
+      printf 'Refusing to delete %s: it is not a container.\n' "{{ instance }}" >&2
+      exit 1
     fi
     {{ incus }} stop "{{ instance }}" --force >/dev/null 2>&1 || true
     {{ incus }} delete "{{ instance }}"

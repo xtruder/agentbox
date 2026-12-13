@@ -10,7 +10,6 @@ systemctl --user daemon-reload
 # ConditionPathExists checks and start on the next boot or restart.
 systemctl --user enable --now \
   hermes-serve.service \
-  hermes-webui.service \
   openchamber.service \
   personal-graph.service \
   traefik.service \

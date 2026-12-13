@@ -2,6 +2,7 @@
 hostname: agentbox
 timezone: Europe/Ljubljana
 locale: en_US.UTF-8
+ssh_pwauth: false
 
 # Omitting the "default" entry keeps cloud-init from creating `ubuntu`, so
 # `agent` is the first regular account and receives UID 1000.
@@ -338,40 +339,32 @@ apt:
       keyid: 2596A99EAAB33821893C0A79458CA832957F5868
       keyserver: keyserver.ubuntu.com
 packages:
-  - 1password
   - 1password-cli
   - build-essential
   - curl
+  - dbus-x11
+  - fonts-dejavu-core
   - git
-  - gnome-keyring
   - google-chrome-stable
   - jq
-  - libsecret-tools
-  - lightdm
-  - lightdm-gtk-greeter
-  - nextcloud-desktop
+  - libatomic1
   - openssh-server
   - sqlite3
   - tailscale
-  - x11vnc
-  - xrdp
-  - xubuntu-core
+  - unattended-upgrades
+  # Agent Screen starts these components in a private session on demand.
+  - tigervnc-standalone-server
+  - x11-utils
+  - x11-xkb-utils
+  - x11-xserver-utils
+  - xauth
+  - xfce4-panel
+  - xfce4-settings
+  - xfce4-terminal
+  - xfdesktop4
+  - xfwm4
 
 write_files:
-  # jarvis' KVM/QEMU exposes CET user shadow stacks incorrectly to
-  # host-passthrough guests: systemd (PID 1) eventually page-faults on a call
-  # and the kernel panics with "Attempted to kill init! exitcode=0x0000000b".
-  - path: /etc/default/grub.d/90-agentbox.cfg
-    content: |
-      GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT nousershstk"
-
-  - path: /etc/lightdm/lightdm.conf.d/50-agentbox.conf
-    content: |
-      [Seat:*]
-      autologin-user=agent
-      autologin-user-timeout=0
-      user-session=xfce
-
   # Extends Ubuntu's security-only unattended-upgrades with -updates and the
   # third-party repositories added above. 1Password's Release file has no
   # usable Origin, so third-party repositories are matched by host.
@@ -381,13 +374,8 @@ write_files:
       Unattended-Upgrade::Origins-Pattern:: "site=dl.google.com";
       Unattended-Upgrade::Origins-Pattern:: "site=downloads.1password.com";
       Unattended-Upgrade::Origins-Pattern:: "site=pkgs.tailscale.com";
-      Unattended-Upgrade::Automatic-Reboot "true";
-      // The autologin session is always present.
-      Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
-      Unattended-Upgrade::Automatic-Reboot-Time "04:30";
 
-  # Upgrade at 04:00 so a required reboot happens at 04:30 the same night,
-  # before the Sunday 05:00 Hermes update.
+  # Upgrade before the Sunday 05:00 Hermes update.
   - path: /etc/systemd/system/apt-daily.timer.d/agentbox.conf
     content: |
       [Timer]
@@ -406,49 +394,6 @@ write_files:
     content: |
       net.ipv4.ip_unprivileged_port_start=443
 
-  # xrdp only proxies to the x11vnc server on the autologin display, so RDP
-  # clients see the same desktop that Hermes automates instead of a second
-  # Xfce session for the same user.
-  - path: /etc/xrdp/xrdp.ini
-    defer: true
-    content: |
-      [Globals]
-      ini_version=1
-      fork=true
-      port=3389
-      security_layer=negotiate
-      crypt_level=high
-      certificate=
-      key_file=
-      ssl_protocols=TLSv1.2, TLSv1.3
-      autorun=agentbox
-      allow_channels=true
-      allow_multimon=false
-      bitmap_cache=true
-      bitmap_compression=true
-      max_bpp=32
-
-      [Logging]
-      LogFile=xrdp.log
-      LogLevel=INFO
-      EnableSyslog=true
-
-      [Channels]
-      rdpdr=true
-      rdpsnd=true
-      drdynvc=true
-      cliprdr=true
-      rail=false
-      xrdpvr=false
-
-      [agentbox]
-      name=agentbox desktop
-      lib=libvnc.so
-      username=na
-      password=ask
-      ip=127.0.0.1
-      port=5900
-
   - path: /usr/local/libexec/agentbox-bootstrap
     permissions: "0755"
     defer: true
@@ -456,9 +401,7 @@ write_files:
       #!/usr/bin/env bash
       set -euo pipefail
 
-      update-grub
-      systemctl enable xrdp
-      systemctl set-default graphical.target
+      sysctl -p /etc/sysctl.d/60-agentbox-unprivileged-ports.conf
       loginctl enable-linger agent
 
       runuser -u agent -- env HOME=/home/agent NONINTERACTIVE=1 bash -c \
@@ -467,7 +410,7 @@ write_files:
 
       # chezmoi's scripts enable user units, so they need the lingering user
       # manager rather than a login session.
-      until [[ -S /run/user/1000/bus ]]; do sleep 1; done
+      systemctl start user@1000.service
       runuser -u agent -- env \
         HOME=/home/agent \
         XDG_RUNTIME_DIR=/run/user/1000 \
@@ -477,9 +420,3 @@ write_files:
 
 runcmd:
   - [/usr/local/libexec/agentbox-bootstrap]
-
-# The reboot applies the sysctl and package upgrades, and restarts the
-# autologin session with the dotfiles-provided autostart entries in place.
-power_state:
-  mode: reboot
-  condition: true

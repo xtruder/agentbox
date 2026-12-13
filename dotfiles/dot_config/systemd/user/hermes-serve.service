@@ -2,6 +2,7 @@
 Description=Hermes Agent Serve Backend (remote gateway / dashboard API)
 After=network-online.target
 ConditionPathExists=%h/.local/bin/hermes
+ConditionFileNotEmpty=%h/.hermes/.env
 ConditionPathExists=%h/.hermes/.env
 
 [Service]

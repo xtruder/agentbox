@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# Updates Hermes Agent (stable channel) and Hermes WebUI (latest release),
+# Updates Hermes Agent on the stable channel,
 # verifies the services, lets OpenCode attempt a repair when verification
-# fails, and rolls both back to the previous versions if that does not work.
+# fails, and rolls back to the previous version if that does not work.
 # Results are reported to the default profile's Discord home channel.
 set -euo pipefail
 
 hermes=$HOME/.local/bin/hermes
 agent_dir=$HOME/.hermes/hermes-agent
-webui_dir=$HOME/.hermes/hermes-webui
-# Local WebUI patches not yet upstream, re-applied on every release checkout.
-webui_patches=$HOME/.local/share/agentbox/patches/hermes-webui
 agent_patches=$HOME/.local/share/agentbox/patches/hermes-agent
 state_dir=$HOME/.local/state/agentbox-update
-services=(hermes-gateway.service hermes-serve.service hermes-webui.service)
+services=(hermes-gateway.service hermes-serve.service)
 opencode_model=opencode-go/glm-5.3
 agent_patch_required=false
 if compgen -G "$agent_patches/*.patch" >/dev/null; then
@@ -47,9 +44,8 @@ health_once() {
     jq -e '.readiness.status == "ok"
       and .readiness.checks.gateway.connected_platforms == .readiness.checks.gateway.platforms' >/dev/null ||
     { echo 'health: gateway not ready or a platform is disconnected'; return 1; }
-  # The WebUI is published by Traefik and must refuse unauthenticated access.
-  [[ $(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8787/api/sessions) == 401 ]] ||
-    { echo 'health: WebUI is down or not password protected'; return 1; }
+  curl -fsS -o /dev/null -m 10 http://127.0.0.1:9120/ ||
+    { echo 'health: Hermes Webapp is not answering'; return 1; }
   [[ $(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:9119/) != 000 ]] ||
     { echo 'health: hermes serve is not answering'; return 1; }
 }
@@ -72,23 +68,20 @@ restart_services() {
 }
 
 version_summary() {
-  printf 'agent %s, webui %s' \
-    "$(git -C "$agent_dir" describe --tags --always)" \
-    "$(git -C "$webui_dir" describe --tags --always)"
+  git -C "$agent_dir" describe --tags --always
 }
 
 repair_with_opencode() {
   echo "asking OpenCode ($opencode_model) to repair"
   local prompt
   prompt=$(cat <<EOF
-You are repairing a Hermes Agent installation on this Ubuntu VM after an
+You are repairing a Hermes Agent installation in this Ubuntu container after an
 automated update failed its health checks. Work non-interactively and finish
 within 25 minutes.
 
 Context:
 - Before: $before_summary. After: $(version_summary).
 - Hermes Agent checkout: $agent_dir (stable channel, managed by 'hermes update').
-- Hermes WebUI checkout: $webui_dir (pinned to a release tag).
 - User services: ${services[*]} (systemctl --user, journalctl --user -u NAME).
 - Hermes logs: ~/.hermes/logs/ and ~/.hermes/profiles/*/logs/.
 - Update log with the failing health check: $log
@@ -96,13 +89,13 @@ Context:
 - Updated Hermes base (before local patches): $updated_agent_base.
 - Health checks: all services active; GET http://127.0.0.1:8642/health/detailed
   (Bearer API_SERVER_KEY from ~/.hermes/.env) reports readiness ok and all
-  platforms connected; WebUI /api/sessions returns 401; 127.0.0.1:9119
-  answers; 'hermes chat -Q --oneshot -q "Reply with exactly: ok"' prints ok.
+  platforms connected; the Webapp at 127.0.0.1:9120 and serve at 127.0.0.1:9119
+  answer; 'hermes chat -Q --oneshot -q "Reply with exactly: ok"' prints ok.
 
 Rules:
 - Diagnose from logs first. Fix only what the update broke: missing
   dependencies ('hermes pm install', 'hermes pm doctor'), config migrations
-  ('hermes config check', 'hermes config migrate'), or a WebUI start failure.
+  ('hermes config check', 'hermes config migrate'), or a service start failure.
 - Never print, copy or rewrite secrets (.env, auth.json, mcp-tokens).
 - Do not change the update channel, switch branches, run 'hermes update
   --channel', push to git, or edit files outside ~/.hermes and ~/.config.
@@ -127,7 +120,6 @@ EOF
 }
 
 # The release tag under any local patch commits.
-webui_release() { git -C "$webui_dir" describe --tags --abbrev=0 --match 'v*' HEAD; }
 agent_release() { git -C "$agent_dir" describe --tags --abbrev=0 --match 'v*' --exclude '*-*' --exclude '*+*' HEAD; }
 
 apply_agent_patches() {
@@ -177,22 +169,6 @@ agent_patch_state_valid() {
   return "$result"
 }
 
-# Returns 2 when the local patches no longer apply to the release.
-checkout_webui_release() {
-  local tag=$1 patches=()
-  git -C "$webui_dir" fetch --quiet --tags --force origin || return 1
-  git -C "$webui_dir" checkout --quiet --detach "$tag" || return 1
-  shopt -s nullglob
-  patches=("$webui_patches"/*.patch)
-  shopt -u nullglob
-  ((${#patches[@]})) || return 0
-  if ! git -C "$webui_dir" am --quiet --3way "${patches[@]}"; then
-    git -C "$webui_dir" am --abort || true
-    echo "local WebUI patches no longer apply to $tag"
-    return 2
-  fi
-}
-
 rollback() {
   echo "rolling back to $before_summary"
   local backup=$state_dir/backup-$run_id failed=0 repair_files=()
@@ -214,14 +190,12 @@ rollback() {
     find "$agent_patches" -maxdepth 1 -name '*.patch' -type f -delete
     cp -a "$backup/agent-patches/." "$agent_patches/" || failed=1
   fi
-  git -C "$webui_dir" checkout --quiet --detach "$before_webui" || failed=1
   (cd "$backup/config" && find . -type f -exec install -D -m 0600 {} "$HOME/.hermes/{}" \;) || failed=1
   if [[ -d $backup/agent-patches ]]; then
     "$hermes" webapp --force-build --build-only || failed=1
   fi
   restart_services || failed=1
-  [[ $(git -C "$agent_dir" rev-parse HEAD) == "$before_agent" &&
-      $(git -C "$webui_dir" rev-parse HEAD) == "$before_webui" ]] || failed=1
+  [[ $(git -C "$agent_dir" rev-parse HEAD) == "$before_agent" ]] || failed=1
   return "$failed"
 }
 
@@ -231,8 +205,6 @@ if ! health_once; then
 fi
 
 before_agent=$(git -C "$agent_dir" rev-parse HEAD)
-before_webui=$(git -C "$webui_dir" rev-parse HEAD)
-before_webui_release=$(webui_release)
 before_summary=$(version_summary)
 git -C "$agent_dir" ls-files --others --exclude-standard -z | sort -z > "$state_dir/$run_id.untracked-before"
 
@@ -243,12 +215,11 @@ if [[ -d $agent_patches ]]; then
   cp -a "$agent_patches" "$backup/agent-patches"
 fi
 (cd "$HOME/.hermes" && find . -maxdepth 3 \( -name config.yaml -o -name .env \) \
-  -not -path './hermes-agent/*' -not -path './hermes-webui/*' -print0 |
+  -not -path './hermes-agent/*' -print0 |
   xargs -0 -I{} install -D -m 0600 {} "$backup/config/{}")
 
 echo "updating from $before_summary"
 update_ok=true
-patch_failed=false
 agent_patch_failed=false
 updated_agent_base=$(git -C "$agent_dir" rev-parse "$(agent_release)")
 "$hermes" update --yes --no-gateway-restart || update_ok=false
@@ -256,24 +227,8 @@ updated_agent_base=$(git -C "$agent_dir" rev-parse "$(agent_release)")
 if $update_ok; then
   apply_agent_patches || { agent_patch_failed=true; update_ok=false; }
 fi
-if $update_ok; then
-  if webui_tag=$(curl -fsSL https://api.github.com/repos/nesquena/hermes-webui/releases/latest | jq -er .tag_name); then
-    if [[ $webui_tag != "$before_webui_release" ]]; then
-      checkout_webui_release "$webui_tag" || {
-        [[ $? == 2 ]] && patch_failed=true
-        update_ok=false
-      }
-    fi
-  else
-    update_ok=false
-  fi
-fi
-
-# Re-applied patches get new commit ids, so a WebUI change is judged by the
-# release tag underneath them.
 changed=true
-if [[ $(git -C "$agent_dir" rev-parse HEAD) == "$before_agent" &&
-      $(webui_release) == "$before_webui_release" ]]; then
+if [[ $(git -C "$agent_dir" rev-parse HEAD) == "$before_agent" ]]; then
   changed=false
 fi
 if $update_ok && ! $changed; then
@@ -292,19 +247,6 @@ fi
 # no repair or rollback, only a report.
 if ! $changed && ! $agent_patch_failed && $restart_ok && healthy; then
   notify "agentbox: the Hermes update step failed without changing anything ($before_summary). Log: $log"
-  exit 1
-fi
-
-# Porting local patches to a new release is a job for a human, not the
-# unattended repair: roll straight back and say so.
-if $patch_failed; then
-  rollback_ok=true
-  rollback || rollback_ok=false
-  if $rollback_ok && healthy; then
-    notify "agentbox: kept $before_summary because the local WebUI patches in $webui_patches no longer apply to $webui_tag. Port them, then rerun the update."
-  else
-    notify "agentbox: the local WebUI patches no longer apply to $webui_tag and the rollback to $before_summary is UNHEALTHY. Manual attention needed. Log: $log"
-  fi
   exit 1
 fi
 

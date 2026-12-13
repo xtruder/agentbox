@@ -3,12 +3,24 @@
 set -euo pipefail
 
 if [[ ! -x $HOME/.local/bin/hermes ]]; then
-  # Hermes drives the system Google Chrome over CDP, so skip its Chromium.
   curl -fsSL https://hermes-agent.nousresearch.com/install.sh |
-    bash -s -- --skip-setup --skip-browser --non-interactive
+    bash -s -- --skip-setup --non-interactive
 fi
 
+# Build the Webapp with the same local patches that the weekly updater keeps.
+agent_dir=$HOME/.hermes/hermes-agent
+shopt -s nullglob
+for patch in "$HOME"/.local/share/agentbox/patches/hermes-agent/*.patch; do
+  git -C "$agent_dir" apply --reverse --check "$patch" || {
+    if ! git -C "$agent_dir" am --3way "$patch"; then
+      git -C "$agent_dir" am --abort
+      exit 1
+    fi
+  }
+done
+"$HOME/.local/bin/hermes" webapp --force-build --build-only
+
 # The gateway unit embeds Hermes' managed runtime paths, so Hermes generates
-# it. It is enabled but not started so a new VM does not connect to messaging
+# it. It is enabled but not started so a new container does not connect to messaging
 # platforms before its configuration is migrated.
 "$HOME/.local/bin/hermes" gateway install --no-start-now --start-on-login --if-missing
