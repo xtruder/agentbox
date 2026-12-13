@@ -2,9 +2,14 @@
 Description=Sync the Nextcloud workspace
 ConditionPathIsDirectory=%h/Nextcloud
 ConditionPathExists=%h/.config/nextcloud-sync/nextcloud.env
+ConditionFileNotEmpty=%h/.config/nextcloud-sync/unsynced-folders
+ConditionPathExists=%h/.config/nextcloud-sync/sync-exclude.lst
 
 [Service]
 Type=oneshot
 EnvironmentFile=%h/.config/nextcloud-sync/nextcloud.env
-ExecStart=/usr/bin/nextcloudcmd --non-interactive --silent %h/Nextcloud https://nextcloud.{{ .base_domain }}
+ExecStart=/usr/bin/nextcloudcmd --non-interactive --silent \
+  --unsyncedfolders %h/.config/nextcloud-sync/unsynced-folders \
+  --exclude %h/.config/nextcloud-sync/sync-exclude.lst \
+  %h/Nextcloud https://nextcloud.{{ .base_domain }}
 UMask=0077

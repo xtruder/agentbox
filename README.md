@@ -83,9 +83,11 @@ connection for the transfer so it still works with Tailscale stopped.
    and `/etc/default/tailscaled`. Stop the source before starting Tailscale on
    the container. The existing tailnet IP keeps the Traefik DNS records valid.
 4. Stop the old Nextcloud client before copying `~/Nextcloud`, including its
-   `.sync_*.db` journal. With the app password in the local environment file,
+   `.sync_*.db` journal. Export the journal's `selectivesync` rows with `type=1`
+   to `~/.config/nextcloud-sync/unsynced-folders`, and copy the old client's
+   `sync-exclude.lst` into that directory. With the app password restored,
    start `nextcloud-sync.service` and check its first run before relying on the
-   timer.
+   timer. The service requires both selection files before it can sync.
 5. Verify certificate SSH, the Hermes and graph HTTPS routes, and Agent Screen
    before retiring the VM. For rollback, stop the container before restarting
    the VM so both never run with the same tailnet identity.
