@@ -2,8 +2,10 @@
 set -euo pipefail
 
 # Unit hashes:
-{{- range (glob (joinPath .chezmoi.sourceDir "dot_config/systemd/user/*")) }}
+{{- range (glob (joinPath .chezmoi.sourceDir "dot_config/systemd/user/**/*")) }}
+{{- if not (stat .).isDir }}
 # {{ base . }} {{ include . | sha256sum }}
+{{- end }}
 {{- end }}
 systemctl --user daemon-reload
 # Units whose configuration is not migrated yet are skipped by their

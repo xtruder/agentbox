@@ -11,7 +11,7 @@ fi
 agent_dir=$HOME/.hermes/hermes-agent
 shopt -s nullglob
 for patch in "$HOME"/.local/share/agentbox/patches/hermes-agent/*.patch; do
-  git -C "$agent_dir" apply --reverse --check "$patch" || {
+  git -C "$agent_dir" apply --reverse --check "$patch" 2>/dev/null || {
     if ! git -C "$agent_dir" am --3way "$patch"; then
       git -C "$agent_dir" am --abort
       exit 1

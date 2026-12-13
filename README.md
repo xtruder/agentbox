@@ -73,7 +73,9 @@ connection for the transfer so it still works with Tailscale stopped.
 1. Stop the source's Hermes, graph and Traefik services before taking the final
    copies. Copy persistent Hermes state (profiles, configs, credentials, data
    and Agent Screen browser profiles), `~/workspace` if referenced by Hermes,
-   `~/graph` with its working tree, and the SSH keys Hermes uses outbound.
+   and `~/graph` with its working tree. Copy `~/.ssh/authorized_keys` (including
+   the OpenBao CA entry), outbound SSH keys, and the SSH host keys for this
+   server identity.
    Reinstall tool runtimes and graph dependencies; omit generated caches,
    temporary screen files and standalone Hermes WebUI state.
 2. Copy `~/.config/traefik/traefik.env` and `acme.json` with mode `0600`.
