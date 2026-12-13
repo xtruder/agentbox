@@ -404,9 +404,12 @@ write_files:
 
       sysctl -p /etc/sysctl.d/60-agentbox-unprivileged-ports.conf
       loginctl enable-linger agent
+      cd /home/agent
 
-      runuser -u agent -- env HOME=/home/agent NONINTERACTIVE=1 bash -c \
-        "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+      if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+        runuser -u agent -- env HOME=/home/agent NONINTERACTIVE=1 bash -c \
+          "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+      fi
       runuser -u agent -- /home/linuxbrew/.linuxbrew/bin/brew install chezmoi
 
       # chezmoi's scripts enable user units, so they need the lingering user
@@ -417,7 +420,7 @@ write_files:
         XDG_RUNTIME_DIR=/run/user/1000 \
         DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
         PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin \
-        bash -c 'cd ~ && chezmoi init --apply https://github.com/xtruder/agentbox.git'
+        chezmoi init --apply https://github.com/xtruder/agentbox.git
 
 runcmd:
   - [/usr/local/libexec/agentbox-bootstrap]
