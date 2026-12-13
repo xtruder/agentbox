@@ -1,0 +1,22 @@
+http:
+  routers:
+    hermes-webapp:
+      rule: "Host(`hermes-webapp.{{ .base_domain }}`)"
+      entryPoints:
+        - websecure
+      service: noop@internal
+      middlewares:
+        - hermes-webapp-tailnet
+        - hermes-webapp-canonical
+      tls:
+        certResolver: cloudflare
+
+  middlewares:
+    hermes-webapp-tailnet:
+      ipAllowList:
+        sourceRange:
+          - 100.64.0.0/10
+    hermes-webapp-canonical:
+      redirectRegex:
+        regex: '^https://hermes-webapp\.{{ .base_domain | replace "." `\.` }}(/.*)?$'
+        replacement: 'https://hermes.{{ .base_domain }}/'

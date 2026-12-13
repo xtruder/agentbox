@@ -10,9 +10,14 @@ agent_dir=$HOME/.hermes/hermes-agent
 webui_dir=$HOME/.hermes/hermes-webui
 # Local WebUI patches not yet upstream, re-applied on every release checkout.
 webui_patches=$HOME/.local/share/agentbox/patches/hermes-webui
+agent_patches=$HOME/.local/share/agentbox/patches/hermes-agent
 state_dir=$HOME/.local/state/agentbox-update
 services=(hermes-gateway.service hermes-serve.service hermes-webui.service)
 opencode_model=opencode-go/glm-5.3
+agent_patch_required=false
+if compgen -G "$agent_patches/*.patch" >/dev/null; then
+  agent_patch_required=true
+fi
 
 install -d -m 0700 "$state_dir"
 exec 9>"$state_dir/lock"
@@ -87,6 +92,8 @@ Context:
 - User services: ${services[*]} (systemctl --user, journalctl --user -u NAME).
 - Hermes logs: ~/.hermes/logs/ and ~/.hermes/profiles/*/logs/.
 - Update log with the failing health check: $log
+- Hermes local patch queue: $agent_patches. Patch application failed: $agent_patch_failed.
+- Updated Hermes base (before local patches): $updated_agent_base.
 - Health checks: all services active; GET http://127.0.0.1:8642/health/detailed
   (Bearer API_SERVER_KEY from ~/.hermes/.env) reports readiness ok and all
   platforms connected; WebUI /api/sessions returns 401; 127.0.0.1:9119
@@ -99,6 +106,16 @@ Rules:
 - Never print, copy or rewrite secrets (.env, auth.json, mcp-tokens).
 - Do not change the update channel, switch branches, run 'hermes update
   --channel', push to git, or edit files outside ~/.hermes and ~/.config.
+- Exception: you may update ONLY $agent_patches/*.patch to port the existing
+  Webapp PWA patch. Do not remove the feature or its regression tests to pass.
+  A failed git am was already aborted. Port the patch onto the updated base,
+  preserve unrelated upstream changes, test it, and commit all tracked edits.
+  Run the PWA regression tests and 'hermes webapp --force-build --build-only'.
+  Export the COMPLETE local
+  patch stack with 'git format-patch --stdout $updated_agent_base..HEAD'
+  into a single .patch in that queue (replace superseded queue files only).
+  Never export upstream commits or credentials. If you cannot safely port it,
+  stop and explain; the updater will restore the previous code and patch queue.
 - Restart the user services after a fix and re-run the health checks.
 - End with a short plain-text summary of the cause and what you changed.
 EOF
@@ -111,6 +128,54 @@ EOF
 
 # The release tag under any local patch commits.
 webui_release() { git -C "$webui_dir" describe --tags --abbrev=0 --match 'v*' HEAD; }
+agent_release() { git -C "$agent_dir" describe --tags --abbrev=0 --match 'v*' --exclude '*-*' --exclude '*+*' HEAD; }
+
+apply_agent_patches() {
+  local patch patches=()
+  shopt -s nullglob
+  patches=("$agent_patches"/*.patch)
+  shopt -u nullglob
+  ((${#patches[@]})) || return 0
+  [[ -z $(git -C "$agent_dir" status --porcelain --untracked-files=no) ]] || {
+    echo 'refusing to apply Hermes patches over tracked local edits'; return 1;
+  }
+  for patch in "${patches[@]}"; do
+    # A stable-channel no-op may leave the already-patched checkout in place.
+    git -C "$agent_dir" apply --reverse --check "$patch" >/dev/null 2>&1 && continue
+    if ! git -C "$agent_dir" am --quiet --3way "$patch"; then
+      git -C "$agent_dir" am --abort || return 1
+      echo "local Hermes patch needs porting: $patch"
+      agent_patch_failed=true
+      return 1
+    fi
+  done
+  "$hermes" webapp --force-build --build-only
+}
+
+agent_patch_state_valid() {
+  local patch patches=() validation result=0
+  [[ -z $(git -C "$agent_dir" status --porcelain --untracked-files=no) ]] || return 1
+  shopt -s nullglob
+  patches=("$agent_patches"/*.patch)
+  shopt -u nullglob
+  if $agent_patch_required && ((${#patches[@]} == 0)); then
+    echo 'repair removed the required Hermes patch queue'
+    return 1
+  fi
+  for patch in "${patches[@]}"; do
+    git -C "$agent_dir" apply --reverse --check "$patch" || return 1
+  done
+  # A repair must not drop or rewrite the selected upstream release.
+  git -C "$agent_dir" merge-base --is-ancestor "$updated_agent_base" HEAD || return 1
+  ((${#patches[@]})) || return 0
+  # Prove the saved queue reproduces ALL local changes, not merely a subset.
+  validation=$(mktemp -d "$state_dir/validate-patches.XXXXXX")
+  git -C "$agent_dir" -c core.hooksPath=/dev/null worktree add --quiet --detach "$validation" "$updated_agent_base" || return 1
+  git -C "$validation" -c core.hooksPath=/dev/null -c commit.gpgsign=false am --quiet --3way "${patches[@]}" || result=1
+  [[ $(git -C "$validation" rev-parse 'HEAD^{tree}') == $(git -C "$agent_dir" rev-parse 'HEAD^{tree}') ]] || result=1
+  git -C "$agent_dir" worktree remove --force "$validation" || result=1
+  return "$result"
+}
 
 # Returns 2 when the local patches no longer apply to the release.
 checkout_webui_release() {
@@ -130,13 +195,34 @@ checkout_webui_release() {
 
 rollback() {
   echo "rolling back to $before_summary"
-  local backup=$state_dir/backup-$run_id
-  git -C "$agent_dir" checkout --quiet --detach "$before_agent"
+  local backup=$state_dir/backup-$run_id failed=0 repair_files=()
+  if ! git -C "$agent_dir" diff --quiet || ! git -C "$agent_dir" diff --cached --quiet; then
+    git -C "$agent_dir" stash push --quiet -m "agentbox failed update repair $run_id" || failed=1
+  fi
+  # Preserve new repair files that could obstruct checking out the old release;
+  # leave every untracked file that existed before this run alone.
+  mapfile -d '' -t repair_files < <(comm -z -13 "$state_dir/$run_id.untracked-before" \
+    <(git -C "$agent_dir" ls-files --others --exclude-standard -z | sort -z))
+  if ((${#repair_files[@]})); then
+    git -C "$agent_dir" stash push --quiet --include-untracked -m "agentbox new repair files $run_id" -- "${repair_files[@]}" || failed=1
+  fi
+  git -C "$agent_dir" checkout --quiet --detach "$before_agent" || failed=1
   # Sync Hermes' managed environment back to the old checkout's lockfile.
-  "$hermes" pm install
-  git -C "$webui_dir" checkout --quiet --detach "$before_webui"
-  (cd "$backup" && find . -type f -exec install -D -m 0600 {} "$HOME/.hermes/{}" \;)
-  restart_services
+  "$hermes" pm install || failed=1
+  if [[ -d $backup/agent-patches ]]; then
+    install -d -m 0700 "$agent_patches"
+    find "$agent_patches" -maxdepth 1 -name '*.patch' -type f -delete
+    cp -a "$backup/agent-patches/." "$agent_patches/" || failed=1
+  fi
+  git -C "$webui_dir" checkout --quiet --detach "$before_webui" || failed=1
+  (cd "$backup/config" && find . -type f -exec install -D -m 0600 {} "$HOME/.hermes/{}" \;) || failed=1
+  if [[ -d $backup/agent-patches ]]; then
+    "$hermes" webapp --force-build --build-only || failed=1
+  fi
+  restart_services || failed=1
+  [[ $(git -C "$agent_dir" rev-parse HEAD) == "$before_agent" &&
+      $(git -C "$webui_dir" rev-parse HEAD) == "$before_webui" ]] || failed=1
+  return "$failed"
 }
 
 if ! health_once; then
@@ -148,17 +234,28 @@ before_agent=$(git -C "$agent_dir" rev-parse HEAD)
 before_webui=$(git -C "$webui_dir" rev-parse HEAD)
 before_webui_release=$(webui_release)
 before_summary=$(version_summary)
+git -C "$agent_dir" ls-files --others --exclude-standard -z | sort -z > "$state_dir/$run_id.untracked-before"
 
 # Config migrations run during the update are not reversible by git.
 backup=$state_dir/backup-$run_id
+install -d -m 0700 "$backup/config"
+if [[ -d $agent_patches ]]; then
+  cp -a "$agent_patches" "$backup/agent-patches"
+fi
 (cd "$HOME/.hermes" && find . -maxdepth 3 \( -name config.yaml -o -name .env \) \
   -not -path './hermes-agent/*' -not -path './hermes-webui/*' -print0 |
-  xargs -0 -I{} install -D -m 0600 {} "$backup/{}")
+  xargs -0 -I{} install -D -m 0600 {} "$backup/config/{}")
 
 echo "updating from $before_summary"
 update_ok=true
 patch_failed=false
+agent_patch_failed=false
+updated_agent_base=$(git -C "$agent_dir" rev-parse "$(agent_release)")
 "$hermes" update --yes --no-gateway-restart || update_ok=false
+updated_agent_base=$(git -C "$agent_dir" rev-parse "$(agent_release)")
+if $update_ok; then
+  apply_agent_patches || { agent_patch_failed=true; update_ok=false; }
+fi
 if $update_ok; then
   if webui_tag=$(curl -fsSL https://api.github.com/repos/nesquena/hermes-webui/releases/latest | jq -er .tag_name); then
     if [[ $webui_tag != "$before_webui_release" ]]; then
@@ -185,14 +282,15 @@ if $update_ok && ! $changed; then
 fi
 
 after_summary=$(version_summary)
-restart_services
-if $update_ok && healthy; then
+restart_ok=true
+restart_services || restart_ok=false
+if $update_ok && $restart_ok && healthy; then
   notify "agentbox: updated Hermes: $before_summary → $after_summary."
   exit 0
 fi
 # A failed update step that changed nothing (e.g. GitHub unreachable) needs
 # no repair or rollback, only a report.
-if ! $changed && healthy; then
+if ! $changed && ! $agent_patch_failed && $restart_ok && healthy; then
   notify "agentbox: the Hermes update step failed without changing anything ($before_summary). Log: $log"
   exit 1
 fi
@@ -200,8 +298,9 @@ fi
 # Porting local patches to a new release is a job for a human, not the
 # unattended repair: roll straight back and say so.
 if $patch_failed; then
-  rollback || echo 'a rollback step failed'
-  if healthy; then
+  rollback_ok=true
+  rollback || rollback_ok=false
+  if $rollback_ok && healthy; then
     notify "agentbox: kept $before_summary because the local WebUI patches in $webui_patches no longer apply to $webui_tag. Port them, then rerun the update."
   else
     notify "agentbox: the local WebUI patches no longer apply to $webui_tag and the rollback to $before_summary is UNHEALTHY. Manual attention needed. Log: $log"
@@ -210,15 +309,19 @@ if $patch_failed; then
 fi
 
 repair_with_opencode
-restart_services
-if healthy; then
-  notify "agentbox: updated Hermes to $after_summary after an automatic repair. OpenCode summary: $(tail -n 8 "$state_dir/$run_id.opencode" | tr '\n' ' ' | cut -c1-1200)"
+restart_ok=true
+restart_services || restart_ok=false
+if $restart_ok && agent_patch_state_valid &&
+   { ! $agent_patch_required || "$hermes" webapp --force-build --build-only; } &&
+   healthy; then
+  notify "agentbox: updated Hermes to $(version_summary) after an automatic repair. OpenCode summary: $(tail -n 8 "$state_dir/$run_id.opencode" | tr '\n' ' ' | cut -c1-1200)"
   exit 0
 fi
 
 # Runs every step even if one fails; the health check decides the outcome.
-rollback || echo 'a rollback step failed'
-if healthy; then
+rollback_ok=true
+rollback || rollback_ok=false
+if $rollback_ok && healthy; then
   notify "agentbox: Hermes update to $after_summary failed and was rolled back to $before_summary. Log: $log"
 else
   notify "agentbox: Hermes update failed and the rollback to $before_summary is UNHEALTHY. Manual attention needed. Log: $log"
