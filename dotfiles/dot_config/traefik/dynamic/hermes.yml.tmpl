@@ -1,0 +1,24 @@
+http:
+  routers:
+    hermes-desktop-primary:
+      rule: "Host(`hermes.{{ .base_domain }}`)"
+      entryPoints:
+        - websecure
+      service: hermes-desktop-primary
+      middlewares:
+        - hermes-desktop-tailnet
+      tls:
+        certResolver: cloudflare
+
+  middlewares:
+    hermes-desktop-tailnet:
+      ipAllowList:
+        sourceRange:
+          - 100.64.0.0/10
+          - "fd7a:115c:a1e0::/48"
+
+  services:
+    hermes-desktop-primary:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:9120"
