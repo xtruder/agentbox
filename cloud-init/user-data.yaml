@@ -366,6 +366,17 @@ packages:
   - xfwm4
 
 write_files:
+  # On the container image, cloud-init can set ssh_pwauth before OpenSSH
+  # is installed. Seed PAM and SFTP too so agent's locked password does not
+  # prevent SSH key authentication.
+  - path: /etc/ssh/sshd_config
+    content: |
+      Include /etc/ssh/sshd_config.d/*.conf
+      UsePAM yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      Subsystem sftp /usr/lib/openssh/sftp-server
+
   # Extends Ubuntu's security-only unattended-upgrades with -updates and the
   # third-party repositories added above. 1Password's Release file has no
   # usable Origin, so third-party repositories are matched by host.
