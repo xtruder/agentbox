@@ -348,6 +348,7 @@ packages:
   - google-chrome-stable
   - jq
   - libatomic1
+  - nextcloud-desktop-cmd
   - openssh-server
   - sqlite3
   - tailscale

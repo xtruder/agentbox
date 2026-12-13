@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync the Nextcloud workspace
+ConditionPathIsDirectory=%h/Nextcloud
+ConditionPathExists=%h/.config/nextcloud-sync/nextcloud.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/nextcloud-sync/nextcloud.env
+ExecStart=/usr/bin/nextcloudcmd --non-interactive --silent %h/Nextcloud https://nextcloud.{{ .base_domain }}
+UMask=0077

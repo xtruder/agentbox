@@ -14,6 +14,7 @@ container and applies the chezmoi source in [`dotfiles/`](dotfiles/).
 | Agent Screen | TigerVNC and Xfce components from apt | Per-profile headless desktop |
 | Google Chrome | Google apt repository | System browser available to Hermes |
 | 1Password CLI (`op`) | 1Password apt repository | Command-line access |
+| Nextcloud sync | `nextcloud-desktop-cmd` from apt | Periodic headless sync of `~/Nextcloud` |
 | Tailscale | Tailscale apt repository | `/dev/net/tun` is passed through to the container |
 | Hermes Agent | upstream installer | Latest stable; `hermes update` owns upgrades; manages its own cua-driver |
 | OpenChamber, OpenCode | npm, Homebrew | `openchamber.service` on `0.0.0.0:3000` |
@@ -28,6 +29,7 @@ User services:
 | `traefik.service` | Requires `~/.config/traefik/traefik.env` |
 | `openchamber.service` | Requires `~/.config/openchamber/startup.env` |
 | `personal-graph.service` | Requires `~/graph` |
+| `nextcloud-sync.timer` | Runs `nextcloudcmd` every five minutes when its workspace and credentials exist |
 
 Traefik routes (`dotfiles/dot_config/traefik/dynamic/`), all pointing at the
 container's Tailscale address in Cloudflare DNS:
@@ -80,7 +82,11 @@ connection for the transfer so it still works with Tailscale stopped.
 3. Stop `tailscaled` on both instances before copying `/var/lib/tailscale`
    and `/etc/default/tailscaled`. Stop the source before starting Tailscale on
    the container. The existing tailnet IP keeps the Traefik DNS records valid.
-4. Verify certificate SSH, the Hermes and graph HTTPS routes, and Agent Screen
+4. Stop the old Nextcloud client before copying `~/Nextcloud`, including its
+   `.sync_*.db` journal. With the app password in the local environment file,
+   start `nextcloud-sync.service` and check its first run before relying on the
+   timer.
+5. Verify certificate SSH, the Hermes and graph HTTPS routes, and Agent Screen
    before retiring the VM. For rollback, stop the container before restarting
    the VM so both never run with the same tailnet identity.
 
@@ -94,6 +100,7 @@ live only on the instance:
 | `~/.hermes/.env`, `config.yaml`, `auth.json`, `mcp-tokens/` | Hermes credentials and configuration | Migrated or `hermes setup` |
 | `~/.config/traefik/traefik.env`, `acme.json` | `CF_DNS_API_TOKEN`, certificates | Migrated or provisioned locally using `traefik.env.example` |
 | `~/.config/openchamber/startup.env` | `OPENCHAMBER_UI_PASSWORD`, `OPENCHAMBER_LAN_URL` | Created manually |
+| `~/.config/nextcloud-sync/nextcloud.env` | `NC_USER`, `NC_PASSWORD` (Nextcloud app password) | Mode `0600`, created locally |
 
 The Hermes serve backend, Traefik and OpenChamber start after their local
 configuration is present.
